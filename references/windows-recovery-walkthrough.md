@@ -132,8 +132,8 @@ if ($artifactProblem) { throw "Keep the task paused. $artifactProblem" }
 Invoke-Workctl resume $taskId | Out-Null
 'Second practice output' | Set-Content -LiteralPath $second -Encoding UTF8
 $done = Invoke-Workctl finish $taskId
-$done.task | Select-Object id, state, deadline
-$done.verification.results | Select-Object id, passed, sha256
+$done.task | Format-List id, state, deadline
+$done.verification.results | Format-List id, passed, sha256
 ```
 
 Success means the original task ID reaches `completed` with its original deadline. Both checks show `passed: True`. The `first` result has the SHA-256 saved in the checkpoint, regardless of letter case. The database and both files remain in `.universal-work\recovery-practice` for inspection.
