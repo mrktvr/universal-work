@@ -34,7 +34,7 @@ function Invoke-Workctl {
 }
 ```
 
-## Session 1 — Save a checkpoint
+## Session 1 — Start a task
 
 ```powershell
 if (Test-Path -LiteralPath $practice) {
@@ -53,49 +53,81 @@ $specPath = Join-Path $practice 'task.json'
 } | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath $specPath -Encoding UTF8
 
 $taskId = (Invoke-Workctl new --spec $specPath).task.id
-$started = Invoke-Workctl start $taskId
+Invoke-Workctl start $taskId | Out-Null
 'First practice output' | Set-Content -LiteralPath $first -Encoding UTF8
 $hash = (Get-FileHash -LiteralPath $first -Algorithm SHA256).Hash
 $note = "Artifact: $first | SHA-256: $hash | Remaining: write second.txt and run finish."
 Invoke-Workctl checkpoint $taskId --note $note | Out-Null
-$started.task | Select-Object id, deadline
-"HANDOFF READY: $taskId"
+$saved = Invoke-Workctl diagnose $taskId
+$checkpoint = $saved.diagnosis.latest_checkpoint
+if (-not $saved.diagnosis.workspace_available -or $saved.task.state -ne 'running' -or
+    -not $checkpoint -or $checkpoint.note -cne $note) {
+    throw 'The checkpoint could not be confirmed. Inspect the task before starting Session 2.'
+}
+
+[pscustomobject]@{
+    Status = 'HANDOFF READY'
+    Workspace = $saved.task.workspace
+    TaskID = $saved.task.id
+    CheckpointSequence = $checkpoint.seq
+    Deadline = $saved.task.deadline
+    Next = 'Stop this chat. Open the same folder in a fresh chat and run Session 2 before the deadline.'
+} | Format-List
 ```
 
-After `HANDOFF READY`, stop the first chat and leave the practice folder in place. The ledger task stays `running`. Start the second chat within one hour of the task's start, in the same project folder.
+After `HANDOFF READY`, stop the first chat and leave the practice folder in place. The ledger task stays `running`. Start Session 2 in the displayed workspace before the original deadline, one hour after the task started.
 
-## Session 2 — Recover and finish
+## Session 2 — Take over a saved task
 
-Confirm the first chat stopped. Repeat the setup block, then run this block. It finds the task through the ledger, so you can leave the previous chat closed.
+Open the same project folder in a fresh chat. Confirm the first chat stopped, then run the setup and takeover blocks in that folder. The takeover reads the saved task from the ledger and checks the current file before resuming.
+
+If Session 1 stopped before creating a checkpoint, finish that session on the existing task. In a new PowerShell process, run setup and use `list` to recover `$taskId` before continuing from the last successful line.
 
 ```powershell
+if (-not (Test-Path -LiteralPath $db -PathType Leaf)) {
+    throw 'No practice ledger here. Open the original Session 1 folder. For a new task in this folder, run Session 1 first.'
+}
+
 $tasks = @((Invoke-Workctl list).tasks)
 if ($tasks.Count -ne 1) { throw 'Expected one task in the practice ledger.' }
 $taskId = $tasks[0].id
 $saved = Invoke-Workctl diagnose $taskId
-if (-not $saved.diagnosis.workspace_available) { throw 'Open the original project folder.' }
-if ($saved.task.state -eq 'running') {
-    Invoke-Workctl block $taskId --reason 'The first practice chat stopped.' | Out-Null
-    $saved = Invoke-Workctl diagnose $taskId
-}
-if ($saved.task.state -ne 'blocked' -or $saved.diagnosis.resume_blockers.Count -gt 0 -or
-    $saved.task.claims -ne 0) {
-    throw 'Inspect the task diagnosis before continuing.'
+if (-not $saved.diagnosis.workspace_available -or $saved.task.workspace -ne (Get-Location).ProviderPath) {
+    throw "Open the original Session 1 folder: $($saved.task.workspace)"
 }
 
 $checkpoint = $saved.diagnosis.latest_checkpoint
-$pattern = '^Artifact: ' + [regex]::Escape($first) + ' \| SHA-256: ([0-9a-f]{64}) \|'
-if (-not $checkpoint -or $checkpoint.note -notmatch $pattern) {
-    throw 'Keep the task paused. The first file has no saved fingerprint.'
+if (-not $checkpoint) {
+    throw 'This task has no saved checkpoint. Return to Session 1 to save and verify its checkpoint before takeover.'
 }
-$expectedHash = $Matches[1]
-if (-not (Test-Path -LiteralPath $first -PathType Leaf)) {
-    throw 'Keep the task paused. first.txt is missing.'
+$pattern = '^Artifact: ' + [regex]::Escape($first) + ' \| SHA-256: ([0-9A-Fa-f]{64}) \|'
+$fingerprint = [regex]::Match($checkpoint.note, $pattern)
+if (-not $fingerprint.Success) {
+    throw 'The checkpoint has no usable fingerprint for first.txt. Inspect the original checkpoint before takeover.'
 }
-$actualHash = (Get-FileHash -LiteralPath $first -Algorithm SHA256).Hash
-if ($actualHash -ne $expectedHash) {
-    throw 'Keep the task paused. first.txt changed.'
+$expectedHash = $fingerprint.Groups[1].Value
+
+# The operator confirmed that Session 1 stopped before running this block.
+$blockers = @($saved.diagnosis.resume_blockers | Where-Object { $_ -ne 'confirm_previous_worker_stopped' })
+if ($saved.task.state -notin @('running', 'blocked') -or $blockers.Count -gt 0 -or $saved.task.claims -ne 0) {
+    throw 'Inspect the task diagnosis before continuing.'
 }
+
+$artifactProblem = $null
+try {
+    $actualHash = (Get-FileHash -LiteralPath $first -Algorithm SHA256 -ErrorAction Stop).Hash
+    if ($actualHash -ne $expectedHash) {
+        $artifactProblem = "first.txt changed. Expected SHA-256 $expectedHash, observed $actualHash."
+    }
+} catch {
+    $artifactProblem = 'first.txt is missing or could not be read.'
+}
+
+if ($saved.task.state -eq 'running') {
+    $reason = if ($artifactProblem) { $artifactProblem } else { 'The first practice chat stopped.' }
+    Invoke-Workctl block $taskId --reason $reason | Out-Null
+}
+if ($artifactProblem) { throw "Keep the task paused. $artifactProblem" }
 
 Invoke-Workctl resume $taskId | Out-Null
 'Second practice output' | Set-Content -LiteralPath $second -Encoding UTF8
@@ -106,12 +138,30 @@ $done.verification.results | Select-Object id, passed, sha256
 
 Success means the original task ID reaches `completed` with its original deadline. Both checks show `passed: True`. The `first` result has the SHA-256 saved in the checkpoint, regardless of letter case. The database and both files remain in `.universal-work\recovery-practice` for inspection.
 
-## Try a changed file
+## Verify the walkthrough in Codex Desktop
 
-Repeat Session 1 in a separate empty project folder. Before Session 2, run this command from that project's root:
+Create three empty local folders named `uw-normal`, `uw-early`, and `uw-changed`. Open each as its own Codex Desktop project using **This computer**. In each chat, paste the setup block followed by the block for the requested session. Ask Codex to run them together in one PowerShell invocation from that project folder and report the output. For the intentional failures, have it stop at the reported error. Keep the same `workctl.py` path in every chat.
+
+### Case 1 — Normal takeover
+
+1. In `uw-normal`, run Session 1 and record the fields printed under `HANDOFF READY`.
+2. Stop that chat. Open a fresh chat in `uw-normal` and run Session 2 before the deadline.
+3. Check that `completed` has the same task ID and deadline. Both checks should pass, and `first` should retain the SHA-256 in the saved checkpoint.
+
+### Case 2 — Early takeover
+
+1. In `uw-early`, run Session 2 before Session 1. Expect `No practice ledger here` and instructions to open the original folder or start a new task. Check that both `.universal-work\recovery-practice\state.sqlite3` and `.universal-work\recovery-practice\second.txt` are absent.
+2. In a new chat in `uw-early`, run setup and Session 1 only through `Invoke-Workctl start $taskId | Out-Null`. Stop there. This creates a running task with no saved checkpoint.
+3. In a fresh chat in `uw-early`, run Session 2 again. Expect `This task has no saved checkpoint`. Run setup again before inspection if the PowerShell process has ended. Use `list` to get the task ID, then `show` to confirm the task is still `running` with only `created` and `started` in its history. Check that `second.txt` is absent.
+
+### Case 3 — Changed input
+
+1. In `uw-changed`, run Session 1, record the task ID and deadline, and stop the first chat.
+2. From the project root, change the saved file in PowerShell:
 
 ```powershell
 Add-Content -LiteralPath '.universal-work\recovery-practice\first.txt' -Value 'Deliberate edit'
 ```
 
-Session 2 should report `Keep the task paused. first.txt changed.` The task stays `blocked` and `second.txt` is still absent. You can confirm the task state and checkpoint with `Invoke-Workctl diagnose $taskId`.
+3. Open a fresh chat in `uw-changed` and run Session 2. Expect `Keep the task paused. first.txt changed.` with both digests.
+4. Run setup again if needed. Use `list` to get the task ID, then `diagnose` to confirm the original ID, deadline, and `blocked` state and that `current_pause.reason` records the mismatch. Use `show` to check that no `resumed` or `completed` event was recorded. Check that `second.txt` is absent.
