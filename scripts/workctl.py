@@ -545,14 +545,29 @@ def verify_evidence(evidence_path, artifact_path):
     }}
 
 
-def verify(ledger, task, finish=False):
+def verify(ledger, task, finish=False, expect_sha256=None):
     ledger.running(task, check_budget=False)
-    ledger.update(task["id"], "checking")
-    ledger.event(task["id"], "verification_started", {"finish": finish})
-    results_by_id = {}
     groups = {}
     for criterion in task["spec"]["criteria"]:
         groups.setdefault(criterion["path"], []).append(criterion)
+
+    expected_path, expected_hash = None, None
+    if expect_sha256 is not None:
+        path, digest = expect_sha256
+        expected_path = relative_path(path)
+        if expected_path.startswith("/"):
+            fail("unsafe_path", "--expect-sha256 path must be workspace-relative.")
+        if not re.fullmatch(r"[0-9a-fA-F]{64}", digest):
+            fail("invalid_argument", "--expect-sha256 requires a 64-digit hexadecimal SHA-256 hash.")
+        if expected_path not in groups:
+            fail("invalid_argument", "--expect-sha256 path must match a task criterion path.")
+        contained(task["spec"]["workspace"], expected_path)
+        expected_hash = digest.lower()
+
+    ledger.update(task["id"], "checking")
+    ledger.event(task["id"], "verification_started", {"finish": finish})
+    results_by_id = {}
+    mismatch = None
     for path, criteria in groups.items():
         data, artifact_error, digest = None, None, None
         try:
@@ -566,13 +581,17 @@ def verify(ledger, task, finish=False):
             artifact_error = ("permission_denied", "Criterion file cannot be read.")
         except OSError:
             artifact_error = ("invalid_artifact", "Criterion file could not be safely read.")
+        if path == expected_path and digest is not None and digest != expected_hash:
+            mismatch = ("sha256_mismatch", f"SHA-256 mismatch for {path!r}. Expected {expected_hash}, observed {digest}.")
+            artifact_error = mismatch
         for criterion in criteria:
             result = {key: criterion[key] for key in ("id", "type", "path")}
             result.update(passed=False, sha256=digest)
+            if data is not None:
+                result["bytes"] = len(data)
             try:
                 if artifact_error:
                     fail(*artifact_error)
-                result["bytes"] = len(data)
                 result["passed"] = evaluate(criterion, data)
                 result["message"] = "Criterion passed." if result["passed"] else "Criterion did not match."
             except WorkError as error:
@@ -585,7 +604,9 @@ def verify(ledger, task, finish=False):
     ledger.db.execute("UPDATE tasks SET verification=?,state='running' WHERE id=?", (dumps(report), task["id"]))
     ledger.event(task["id"], "verification_finished", {"passed": report["passed"], "hashes": {r["id"]: r["sha256"] for r in results}})
     code, message = None, None
-    if not report["passed"]:
+    if mismatch is not None:
+        code, message = mismatch
+    elif not report["passed"]:
         code, message = "verification_failed", "One or more current artifacts failed verification."
     elif finish:
         counts = ledger.counts(task["id"])
@@ -626,8 +647,10 @@ def dispatch(ledger, args):
     if command == "export-evidence":
         return export_evidence(ledger, task, args)
     ledger.mutable(task)
-    if command in ("verify", "finish"):
-        return verify(ledger, task, command == "finish")
+    if command == "verify":
+        return verify(ledger, task)
+    if command == "finish":
+        return verify(ledger, task, finish=True, expect_sha256=args.expect_sha256)
     if command == "start":
         if task["state"] != "ready":
             fail("invalid_state", "Only a ready task can be started.")
@@ -706,6 +729,13 @@ class Parser(argparse.ArgumentParser):
         fail("usage", message)
 
 
+class StoreOnce(argparse.Action):
+    def __call__(self, parser, namespace, values, option_string=None):
+        if getattr(namespace, self.dest, None) is not None:
+            parser.error(f"{option_string} may only be specified once.")
+        setattr(namespace, self.dest, values)
+
+
 def parser():
     result = Parser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog="Budget starts at first start; checkpoint and each new action-prepare cost one step.\n"
@@ -731,6 +761,9 @@ def parser():
         command.add_argument("task")
         if name == "checkpoint":
             command.add_argument("--note", required=True)
+        elif name == "finish":
+            command.add_argument("--expect-sha256", action=StoreOnce, nargs=2, metavar=("PATH", "SHA256"),
+                                 help="require a SHA-256 match for a workspace-relative criterion path")
         elif name in ("stop", "block"):
             command.add_argument("--reason", required=True)
         elif name in ("action-prepare", "action-outcome"):

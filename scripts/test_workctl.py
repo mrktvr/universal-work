@@ -176,6 +176,88 @@ class WorkctlAcceptance(unittest.TestCase):
         self.assertEqual(fresh["results"][0]["sha256"], hashlib.sha256(path.read_bytes()).hexdigest())
         self.assertNotEqual(old["results"][0]["sha256"], fresh["results"][0]["sha256"])
 
+    def test_finish_accepts_matching_expected_sha256(self):
+        artifact_path = "saved files/first.txt"
+        path = self.artifact(name=artifact_path)
+        self.artifact("separate result", "second.txt")
+        task_id = self.running(criteria=[
+            {"id": "first", "type": "file_nonempty", "path": artifact_path},
+            {"id": "second", "type": "file_nonempty", "path": "second.txt"},
+        ])
+        expected = hashlib.sha256(path.read_bytes()).hexdigest()
+        finished = self.command("finish", task_id, "--expect-sha256", artifact_path, expected.upper())
+        verification = self.assert_verification(finished, True)
+        self.assertEqual(verification["results"][0]["sha256"], expected)
+        saved = self.command("show", task_id)["task"]
+        self.assertEqual(saved["state"], "completed")
+        self.assertEqual(saved["verification"], verification)
+
+    def test_finish_rejects_expected_sha256_after_edit_following_resume(self):
+        path = self.artifact("checkpoint contents")
+        original = path.read_bytes()
+        expected = hashlib.sha256(original).hexdigest()
+        task_id = self.running()
+        self.command("checkpoint", task_id, "--note", f"SHA-256: {expected}")
+        self.command("stop", task_id, "--reason", "Handoff")
+        self.command("resume", task_id)
+        verified = self.assert_verification(self.command("verify", task_id), True)
+        self.assertEqual(verified["results"][0]["sha256"], expected)
+
+        path.write_bytes(b"changed contents, still nonempty")
+        observed = hashlib.sha256(path.read_bytes()).hexdigest()
+        finish_args = ("finish", task_id, "--expect-sha256", path.name, expected)
+        response = self.command(*finish_args, ok=False)
+        self.assertEqual(response["error"]["code"], "sha256_mismatch")
+        self.assertIn(expected, response["error"]["message"])
+        self.assertIn(observed, response["error"]["message"])
+        verification = self.assert_verification(response, False)
+        self.assertEqual(verification["results"][0]["sha256"], observed)
+        saved = self.command("show", task_id)["task"]
+        self.assertEqual(saved["state"], "running")
+        self.assertEqual(saved["verification"], verification)
+
+        path.write_bytes(original)
+        self.assertEqual(self.command(*finish_args)["task"]["state"], "completed")
+
+    def test_finish_rejects_invalid_expected_sha256_arguments_before_verifying(self):
+        path = self.artifact()
+        other = self.artifact(name="untracked.txt")
+        expected = hashlib.sha256(path.read_bytes()).hexdigest()
+        task_id = self.running()
+        before = self.command("show", task_id)["task"]
+        invalid = (
+            ((path.name,), "usage"),
+            ((path.name, expected[:-1]), "invalid_argument"),
+            ((path.name, expected + "a"), "invalid_argument"),
+            ((path.name, "g" * 64), "invalid_argument"),
+            (("../artifact.txt", expected), "unsafe_path"),
+            (("/artifact.txt", expected), "unsafe_path"),
+            ((str(path), expected), "unsafe_path"),
+            ((other.name, expected), "invalid_argument"),
+        )
+        for arguments, code in invalid:
+            with self.subTest(arguments=arguments):
+                result = self.command("finish", task_id, "--expect-sha256", *arguments, ok=False)
+                self.assertEqual(result["error"]["code"], code)
+                self.assertEqual(self.command("show", task_id)["task"], before)
+
+    def test_finish_rejects_duplicate_expected_sha256_without_ledger_changes(self):
+        path = self.artifact("checkpoint contents")
+        task_id = self.running()
+        verified = self.assert_verification(self.command("verify", task_id), True)
+        stale = verified["results"][0]["sha256"]
+        before = self.command("show", task_id)["task"]
+
+        path.write_bytes(b"changed contents, still nonempty")
+        matching = hashlib.sha256(path.read_bytes()).hexdigest()
+        response = self.command(
+            "finish", task_id, "--expect-sha256", path.name, stale,
+            "--expect-sha256", path.name, matching, ok=False,
+        )
+        self.assertEqual(response["error"]["code"], "usage")
+        self.assertIn("--expect-sha256", response["error"]["message"])
+        self.assertEqual(self.command("show", task_id)["task"], before)
+
     def test_prior_pass_cannot_hide_a_later_content_failure(self):
         path = self.artifact("required phrase")
         task_id = self.running(criteria=[{

@@ -8,7 +8,7 @@ Complete the [Windows first-run checklist](../README.md#windows-first-run-checkl
 
 ## Setup for both sessions
 
-Use a version of `workctl.py` whose `diagnose` output includes `workspace_available`. If the default path is missing or points to an older copy, edit the `$workctl` line as shown below. Use the same full script path in both sessions and keep PowerShell in the project folder. If the first-run checklist directed you to `py -3`, change `python "$workctl"` to `py -3 "$workctl"` in the function.
+Use a version of `workctl.py` whose `diagnose` output includes `workspace_available` and whose `finish` command accepts `--expect-sha256`. If the default path is missing or points to an older copy, edit the `$workctl` line as shown below. Use the same full script path in both sessions and keep PowerShell in the project folder. If the first-run checklist directed you to `py -3`, change `python "$workctl"` to `py -3 "$workctl"` in the function.
 
 ```powershell
 $ErrorActionPreference = 'Stop'
@@ -26,6 +26,7 @@ $practice = '.universal-work\recovery-practice'
 $db = Join-Path $practice 'state.sqlite3'
 $first = Join-Path $practice 'first.txt'
 $second = Join-Path $practice 'second.txt'
+$firstCriterionPath = '.universal-work/recovery-practice/first.txt'
 
 function Invoke-Workctl {
     $output = python "$workctl" --db "$db" @args
@@ -46,7 +47,7 @@ $specPath = Join-Path $practice 'task.json'
     goal = 'Practice recovering two local files across sessions'
     workspace = (Get-Location).ProviderPath
     criteria = @(
-        @{ id = 'first'; type = 'file_nonempty'; path = '.universal-work/recovery-practice/first.txt' }
+        @{ id = 'first'; type = 'file_nonempty'; path = $firstCriterionPath }
         @{ id = 'second'; type = 'file_nonempty'; path = '.universal-work/recovery-practice/second.txt' }
     )
     limits = @{ max_steps = 10; max_seconds = 3600 }
@@ -131,10 +132,12 @@ if ($artifactProblem) { throw "Keep the task paused. $artifactProblem" }
 
 Invoke-Workctl resume $taskId | Out-Null
 'Second practice output' | Set-Content -LiteralPath $second -Encoding UTF8
-$done = Invoke-Workctl finish $taskId
+$done = Invoke-Workctl finish $taskId --expect-sha256 $firstCriterionPath $expectedHash
 $done.task | Format-List id, state, deadline
 $done.verification.results | Format-List id, passed, sha256
 ```
+
+`--expect-sha256` uses the workspace-relative path from the `first` criterion. `finish` hashes the bytes it reads for verification and compares that digest with the checkpoint hash, ignoring hex letter case. If `first.txt` changes after the earlier check and before `finish` reads it, `finish` refuses to complete the task.
 
 Success means the original task ID reaches `completed` with its original deadline. Both checks show `passed: True`. The `first` result has the SHA-256 saved in the checkpoint, regardless of letter case. The database and both files remain in `.universal-work\recovery-practice` for inspection.
 
