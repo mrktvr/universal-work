@@ -729,6 +729,13 @@ class Parser(argparse.ArgumentParser):
         fail("usage", message)
 
 
+class StoreOnce(argparse.Action):
+    def __call__(self, parser, namespace, values, option_string=None):
+        if getattr(namespace, self.dest, None) is not None:
+            parser.error(f"{option_string} may only be specified once.")
+        setattr(namespace, self.dest, values)
+
+
 def parser():
     result = Parser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog="Budget starts at first start; checkpoint and each new action-prepare cost one step.\n"
@@ -755,7 +762,7 @@ def parser():
         if name == "checkpoint":
             command.add_argument("--note", required=True)
         elif name == "finish":
-            command.add_argument("--expect-sha256", nargs=2, metavar=("PATH", "SHA256"),
+            command.add_argument("--expect-sha256", action=StoreOnce, nargs=2, metavar=("PATH", "SHA256"),
                                  help="require a SHA-256 match for a workspace-relative criterion path")
         elif name in ("stop", "block"):
             command.add_argument("--reason", required=True)

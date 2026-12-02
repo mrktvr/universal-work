@@ -241,6 +241,23 @@ class WorkctlAcceptance(unittest.TestCase):
                 self.assertEqual(result["error"]["code"], code)
                 self.assertEqual(self.command("show", task_id)["task"], before)
 
+    def test_finish_rejects_duplicate_expected_sha256_without_ledger_changes(self):
+        path = self.artifact("checkpoint contents")
+        task_id = self.running()
+        verified = self.assert_verification(self.command("verify", task_id), True)
+        stale = verified["results"][0]["sha256"]
+        before = self.command("show", task_id)["task"]
+
+        path.write_bytes(b"changed contents, still nonempty")
+        matching = hashlib.sha256(path.read_bytes()).hexdigest()
+        response = self.command(
+            "finish", task_id, "--expect-sha256", path.name, stale,
+            "--expect-sha256", path.name, matching, ok=False,
+        )
+        self.assertEqual(response["error"]["code"], "usage")
+        self.assertIn("--expect-sha256", response["error"]["message"])
+        self.assertEqual(self.command("show", task_id)["task"], before)
+
     def test_prior_pass_cannot_hide_a_later_content_failure(self):
         path = self.artifact("required phrase")
         task_id = self.running(criteria=[{
