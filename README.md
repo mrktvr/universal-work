@@ -1,6 +1,9 @@
 # Universal Work
 
-A Codex skill for substantial tasks that span research, code, documents, data, or authorized service operations. It provides a working procedure plus an optional local SQLite ledger for checkpoints and deterministic artifact checks.
+Universal Work helps you resume interrupted Codex tasks. Save a checkpoint, pick up in a fresh chat in the same project, and verify the resulting files before marking the task complete. An optional SQLite ledger stores task state locally.
+
+- [Run the local demo](#run-the-local-example)
+- [Follow the two-chat Windows walkthrough](references/windows-recovery-walkthrough.md)
 
 ## Capabilities and boundaries
 
