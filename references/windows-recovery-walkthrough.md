@@ -47,6 +47,8 @@ If Session 1 was interrupted, confirm the previous chat and its PowerShell proce
 
 If a checkpoint was already saved, the block confirms it against `first.txt`. If `first.txt` is incomplete and there is no checkpoint, move the incomplete file aside and rerun both Session 1 blocks to regenerate it. If `task.json` is incomplete or the ledger cannot be read, inspect the practice folder before continuing.
 
+When creating a task from a saved `task.json`, Session 1 checks the recorded workspace against the current project path. If they differ, open the original folder using the path shown in the error.
+
 ### Prepare the task spec
 
 ```powershell
@@ -77,6 +79,14 @@ if ($tasks.Count -gt 1) { throw 'Expected at most one task in the practice ledge
 if ($tasks.Count -eq 0) {
     if (-not (Test-Path -LiteralPath $specPath -PathType Leaf)) {
         throw 'No saved task.json was found. Inspect the practice folder before continuing.'
+    }
+    $spec = Get-Content -LiteralPath $specPath -Encoding UTF8 -Raw | ConvertFrom-Json
+    $specWorkspace = $spec.workspace
+    if ($specWorkspace -isnot [string] -or [string]::IsNullOrWhiteSpace($specWorkspace)) {
+        throw 'The saved task.json has no workspace path. Inspect it before continuing.'
+    }
+    if (-not [string]::Equals($specWorkspace, (Get-Location).ProviderPath, [System.StringComparison]::Ordinal)) {
+        throw "Open the original Session 1 folder: $specWorkspace"
     }
     $task = (Invoke-Workctl new --spec $specPath).task
 } else {
